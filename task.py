@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import argparse
+import os
+import sqlite3
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum, auto
-import os
-from random import randint
-import sys
-import re
 from pathlib import Path
+from random import randint
 from time import sleep
+from types import NoneType
+
+from typing_extensions import ContextManager, Generator
+
+DB_LOCK_TIMEOUT: float = 30.0
 
 
 class Status(StrEnum):
@@ -55,55 +61,17 @@ class LockExistsError(Exception):
     pass
 
 
-class FileQueue:
+class DbQueue:
     def __init__(self, path: Path):
-        self.db_path: Path = path
-        self.__lock_acquired: bool = False
-
-    @property
-    def __lock_path(self) -> Path:
-        return self.db_path.with_suffix(".lock")
-
-    def __acquire_lock(self):
-        if self.__lock_acquired:
-            return
-        try:
-            with open(self.__lock_path, "x") as lock:
-                _ = lock.write(str(os.getpid()))
-        except FileExistsError:
-            raise LockExistsError
-
-        self.__lock_acquired = True
-
-    def __release_lock(self):
-        if not self.__lock_acquired:
-            pass
-        os.remove(self.__lock_path)
-        self.__lock_acquired = False
-
-    def close(self):
-        """
-        If lock is acquired then release it.
-        """
-        if self.__lock_acquired:
-            self.__release_lock()
+        self.database: sqlite3.Connection = sqlite3.connect(
+            path, timeout=DB_LOCK_TIMEOUT
+        )
 
     def list_tasks(self) -> list[Task]:
-        try:
-            self.__acquire_lock()
-        except LockExistsError:
-            sleep(randint(1, 5))
-            return self.list_tasks()
+        with self.database:
+            cur = self.database.execute("SELECT task_id, status from Tasks")
 
-        with open(self.db_path) as db:
-            lines = db.readlines()
-        tasks: list[Task] = []
-        for line in lines:
-            task = Task.from_str(line)
-            tasks.append(task)
-
-        self.__release_lock()
-        return tasks
+        return [Task(task_id, status) for (task_id, status) in cur.fetchall()]
 
     def find_pending_task(self) -> Task | None:
         tasks = self.list_tasks()
@@ -113,87 +81,58 @@ class FileQueue:
         return None
 
     def get_and_start_pending_task(self) -> Task | None:
-        """
-        Under one lock, finds pending task and starts it. Returns None if no PENDING tasks found.
-        """
-        try:
-            self.__acquire_lock()
-        except LockExistsError:
-            sleep(randint(1, 5))
-            return self.get_and_start_pending_task()
+        tasks = self.list_tasks()
+        pending_task: Task | None = None
+        for task in tasks:
+            if task.status == Status.PENDING:
+                pending_task = task
+                break
 
-        if not self.db_path.exists():  # no pending tasks
-            self.__release_lock()
+        if pending_task is None:
             return None
 
-        with open(self.db_path, "r") as db:
-            lines = db.readlines()
+        with self.database:
+            _ = self.database.execute(
+                "UPDATE Tasks SET status='in_progress' WHERE task_id=?",
+                (pending_task.task_id,),
+            )
 
-        result = None
-
-        for i, line in enumerate(lines):
-            itask = Task.from_str(line)
-            if itask.status == Status.PENDING:
-                result = Task(itask.task_id, Status.IN_PROGRESS)
-                lines[i] = result.to_str() + "\n"
-                break
-
-        tmp_db = self.db_path.with_suffix(".tmp")
-        with open(tmp_db, "w") as f:
-            f.writelines(lines)
-
-        os.replace(tmp_db, self.db_path)
-
-        self.__release_lock()
-        return result
+        return pending_task
 
     def set_task_status(self, task: Task, new_status: Status):
-        try:
-            self.__acquire_lock()
-        except LockExistsError:
-            sleep(randint(1, 5))
-            self.set_task_status(task, new_status)
-            return
-
-        with open(self.db_path) as db:
-            lines = db.readlines()
-
-        for i, line in enumerate(lines):
-            itask = Task.from_str(line)
-            if itask.task_id == task.task_id:
-                lines[i] = Task(itask.task_id, new_status).to_str() + "\n"
-                break
-
-        tmp_db = self.db_path.with_suffix(".tmp")
-        with open(tmp_db, "w") as f:
-            f.writelines(lines)
-
-        os.replace(tmp_db, self.db_path)
-
-        self.__release_lock()
+        parameters = {"id": task.task_id, "status": str(new_status)}
+        with self.database:
+            _ = self.database.execute(
+                "UPDATE Tasks SET status=:status WHERE task_id=:id", parameters
+            )
 
     def new_task(self):
-        try:
-            self.__acquire_lock()
-        except LockExistsError:
-            sleep(randint(1, 5))
-            self.new_task()
-            return
+        with self.database:
+            cur = self.database.execute("SELECT MAX(task_id) FROM Tasks")
+            max_id = cur.fetchone()[0]
 
-        if not self.db_path.exists():
-            self.db_path.touch()
+            if isinstance(max_id, int):
+                new_id = max_id + 1
+            else:
+                new_id = 0
 
-        with open(self.db_path, "r") as db:
-            lines = db.readlines()
+            parameters = {"id": new_id, "status": str(Status.PENDING)}
 
-        top_id = len(lines) + 1
+            _ = self.database.execute(
+                "INSERT INTO Tasks VALUES (:id, :status)", parameters
+            )
 
-        lines.append(Task(top_id, Status.PENDING).to_str() + "\n")
 
-        tmp_db = self.db_path.with_suffix(".tmp")
-        with open(tmp_db, "w") as f:
-            f.writelines(lines)
+def parse_args():
+    parser = argparse.ArgumentParser()
+    _ = parser.add_argument("dbpath")
+    return parser.parse_args()
 
-        os.replace(tmp_db, self.db_path)
 
-        self.__release_lock()
+if __name__ == "__main__":
+    args = parse_args()
+
+    connection = sqlite3.Connection(args.dbpath)
+
+    with connection:
+        connection.execute("CREATE TABLE Tasks (task_id INTEGER, status TEXT)")

@@ -3,7 +3,7 @@ from pathlib import Path
 from random import randint
 from time import sleep
 
-from task import FileQueue, Status, Task
+from task import DbQueue, Status
 
 
 def parse_args():
@@ -12,9 +12,9 @@ def parse_args():
     return parser.parse_args()
 
 
-def loop(db: FileQueue):
+def loop(db: DbQueue):
     while True:
-        sleep(randint(5, 10))
+        sleep(randint(1, 5))
         task = db.get_and_start_pending_task()
         if task is None:
             continue
@@ -25,8 +25,5 @@ def loop(db: FileQueue):
 if __name__ == "__main__":
     args = parse_args()
     print("Starting consumer.py")
-    db = FileQueue(Path(args.db_path))
-    try:
-        loop(db)
-    finally:
-        db.close()
+    db = DbQueue(Path(args.db_path))
+    loop(db)

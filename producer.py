@@ -1,7 +1,7 @@
 import argparse
 from pathlib import Path
 
-from task import FileQueue, Status, Task
+from task import DbQueue
 
 
 def parse_args():
@@ -13,8 +13,5 @@ def parse_args():
 if __name__ == "__main__":
     args = parse_args()
     print("Appending new tasks")
-    db = FileQueue(Path(args.db_path))
-    try:
-        db.new_task()
-    finally:
-        db.close()
+    db = DbQueue(Path(args.db_path))
+    db.new_task()
