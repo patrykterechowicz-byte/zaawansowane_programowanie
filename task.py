@@ -1,17 +1,10 @@
 from __future__ import annotations
 
 import argparse
-import os
 import sqlite3
-from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum, auto
 from pathlib import Path
-from random import randint
-from time import sleep
-from types import NoneType
-
-from typing_extensions import ContextManager, Generator
 
 DB_LOCK_TIMEOUT: float = 30.0
 
@@ -52,7 +45,7 @@ class Task:
 
     def to_str(self) -> str:
         """
-        Returns `str` that's guaranteed to be understood by `Task.from_str` method.
+        Returns `str`. It's safe to call Task.from_str(to_str(task)).
         """
         return f"{self.task_id} {self.status}"
 
@@ -64,11 +57,13 @@ class LockExistsError(Exception):
 class DbQueue:
     def __init__(self, path: Path):
         self.database: sqlite3.Connection = sqlite3.connect(
-            path, timeout=DB_LOCK_TIMEOUT
+            path, timeout=DB_LOCK_TIMEOUT, isolation_level=None
         )
 
-    def list_tasks(self) -> list[Task]:
+    def list_tasks(self, *, begin_transaction: bool = True) -> list[Task]:
         with self.database:
+            if begin_transaction:
+                _ = self.database.execute("BEGIN IMMEDIATE")
             cur = self.database.execute("SELECT task_id, status from Tasks")
 
         return [Task(task_id, status) for (task_id, status) in cur.fetchall()]
@@ -81,17 +76,19 @@ class DbQueue:
         return None
 
     def get_and_start_pending_task(self) -> Task | None:
-        tasks = self.list_tasks()
-        pending_task: Task | None = None
-        for task in tasks:
-            if task.status == Status.PENDING:
-                pending_task = task
-                break
-
-        if pending_task is None:
-            return None
-
         with self.database:
+            _ = self.database.execute("BEGIN IMMEDIATE")
+            tasks = self.list_tasks(begin_transaction=False)
+
+            pending_task: Task | None = None
+            for task in tasks:
+                if task.status == Status.PENDING:
+                    pending_task = task
+                    break
+
+            if pending_task is None:
+                return None
+
             _ = self.database.execute(
                 "UPDATE Tasks SET status='in_progress' WHERE task_id=?",
                 (pending_task.task_id,),
@@ -102,12 +99,14 @@ class DbQueue:
     def set_task_status(self, task: Task, new_status: Status):
         parameters = {"id": task.task_id, "status": str(new_status)}
         with self.database:
+            _ = self.database.execute("BEGIN IMMEDIATE")
             _ = self.database.execute(
                 "UPDATE Tasks SET status=:status WHERE task_id=:id", parameters
             )
 
     def new_task(self):
         with self.database:
+            _ = self.database.execute("BEGIN IMMEDIATE")
             cur = self.database.execute("SELECT MAX(task_id) FROM Tasks")
             max_id = cur.fetchone()[0]
 

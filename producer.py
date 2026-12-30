@@ -12,6 +12,6 @@ def parse_args():
 
 if __name__ == "__main__":
     args = parse_args()
-    print("Appending new tasks")
+    print("[producer] Appending new task")
     db = DbQueue(Path(args.db_path))
     db.new_task()

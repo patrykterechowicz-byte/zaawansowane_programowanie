@@ -24,6 +24,6 @@ def loop(db: DbQueue):
 
 if __name__ == "__main__":
     args = parse_args()
-    print("Starting consumer.py")
+    print("[consumer] Starting consumer.py")
     db = DbQueue(Path(args.db_path))
     loop(db)

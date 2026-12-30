@@ -15,14 +15,16 @@ do
     python producer.py database.db
 done
 
-pkill -f consumer.py
 python - <<'____HERE'
 import sqlite3
 from time import sleep
 cx = sqlite3.connect("database.db")
 while True:
     sleep(10)
-    res = cx.execute("SELECT * FROM Tasks WHERE status=done").fetchall()
-
+    res = dict(cx.execute("SELECT status, COUNT(*) FROM Tasks GROUP BY status").fetchall())
+    print(res)
+    if res.get("pending", 0) + res.get("in_progress", 0) == 0:
+        break
 ____HERE
+pkill -f consumer.py
 
