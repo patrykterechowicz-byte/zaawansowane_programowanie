@@ -1,32 +1,52 @@
 import argparse
-from pathlib import Path
-from random import randint
-from time import sleep
+import logging
+import threading
+import time
+from random import random
 
-from task import FileQueue, Status, Task
+import pika
+from pika.adapters.thread_safe_connection import Channel
+
+logger = logging.getLogger(__name__)
 
 
 def parse_args():
     parser = argparse.ArgumentParser()
-    _ = parser.add_argument("db_path")
+    _ = parser.add_argument("--host", default="127.0.0.1")
+    _ = parser.add_argument("--port", default="8081")
+    _ = parser.add_argument("--debug", default=False, action="store_true")
     return parser.parse_args()
-
-
-def loop(db: FileQueue):
-    while True:
-        sleep(randint(5, 10))
-        task = db.get_and_start_pending_task()
-        if task is None:
-            continue
-        sleep(30)
-        db.set_task_status(task, Status.DONE)
 
 
 if __name__ == "__main__":
     args = parse_args()
-    print("Starting consumer.py")
-    db = FileQueue(Path(args.db_path))
+    connection = pika.Connection(
+        pika.ConnectionParameters(
+            host=args.host,
+            port=int(args.port),
+        )
+    )
+
+    channel = connection.channel()
+    channel.basic_qos(prefetch_count=1)
+    _ = channel.queue_declare("work", durable=True)
+
+    def on_message(ch: Channel, method_frame, properties, body):
+        print(method_frame, properties, body)
+        try:
+            if args.debug:
+                time.sleep(random() * 2.0 + 0.5)
+            else:
+                time.sleep(30)
+        except Exception:
+            ch.basic_nack(method_frame.delivery_tag)
+        else:
+            ch.basic_ack(method_frame.delivery_tag)
+
+    channel.basic_consume("work", on_message)
+
     try:
-        loop(db)
-    finally:
-        db.close()
+        # The IOLoop already runs in the background; block until interrupted.
+        threading.Event().wait()
+    except KeyboardInterrupt:
+        connection.close()
