@@ -18,5 +18,7 @@ if __name__ == "__main__":
     channel = connection.channel()
 
     _ = channel.queue_declare("work", durable=True)
-    channel.basic_publish(exchange="", routing_key="work", body=b"Test message.")
+    channel.basic_publish(
+        exchange="", routing_key="work", body=b"Test message."
+    )
     connection.close()
